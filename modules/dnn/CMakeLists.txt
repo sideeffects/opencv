@@ -134,7 +134,7 @@ if(WITH_ONNXRUNTIME)
     set(_ort_download_requested ON)
     set(_ort_download_forced ON)
   elseif(NOT HAVE_ONNXRUNTIME)
-    set(_ort_download_requested ON)
+    #set(_ort_download_requested ON)
     message(STATUS "DNN: ONNX Runtime was not found in system paths, attempting to download prebuilt package")
   endif()
 
