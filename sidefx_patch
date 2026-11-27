@@ -1,23 +1,102 @@
-#!/bin/sh
-set -e
-set -o pipefail
+#!/bin/bash
 
-export LC_CTYPE=C
+cat << 'EOF' > sgconfig.yml
+ruleDirs:
+  - rules
+languageGlobs:
+  cpp:
+    - '*.cpp'
+    - '*.cc'
+    - '*.cxx'
+    - '*.hpp'
+    - '*.hxx'
+    - '*.inl'
+    - '*.h'
+    - '*.mm'
+    - '*.cu'
+    - '*.cuh'
+EOF
 
-headers="$(find . -name '*.h') \
-	$(find . -name '*.hpp')"
-files="$(find . -name '*.cpp') \
-	$(find . -name '*.mm') \
-	$(find . -name '*.cmake') \
-	$headers"
+mkdir -p rules
 
-c_symbols="$(grep -o "CVAPI(.*)\s*\(cv[0-9a-zA-Z_]*\)" $headers | cut -f 2 -d ')' | awk '{$1=$1};1')"
-matches="$(echo $c_symbols | sed -E 's/ /\|/g' | sed -E 's/cv(_sidefx)?//g')"
-perl -pi -e "s/cv(_sidefx)?($matches)/cv_sidefx\2/g" $files
+cat << 'EOF' > rules/rename-ns-ast.yml
+id: rename-ns-ast
+language: cpp
+rule:
+  any:
+    # 1. Explicit namespace identifiers (cv::Mat, using namespace cv, namespace A = cv)
+    - kind: namespace_identifier
+      regex: ^cv$
+    # 2. Namespace declarations (namespace cv { ... } and namespace A::cv { ... })
+    - kind: identifier
+      regex: ^cv$
+      inside:
+        kind: namespace_definition
+        stopBy: end
+    # 3. Identifier immediately following `namespace`
+    - kind: identifier
+      regex: ^cv$
+      follows:
+        pattern: namespace
+    # 4. Scope prefix in qualified_identifier ONLY when it is the `scope` field before `::`
+    - any:
+        - kind: identifier
+        - kind: type_identifier
+      regex: ^cv$
+      inside:
+        kind: qualified_identifier
+        field: scope
+fix: hcv
+EOF
 
-perl -pi -e 's/(namespace\s*)cv(\W|$)/\1cv_sidefx\2/g' $files
-perl -pi -e 's/(\W|^)cv::/\1cv_sidefx::/g' $files
-perl -pi -e 's/(\W|^)cv$/\1cv_sidefx/g' $files
+cat << 'EOF' > rules/rename-ns-macros.yml
+id: rename-ns-macros
+language: cpp
+rule:
+  any:
+    - kind: preproc_def
+    - kind: preproc_function_def
+  pattern: $MACRO
+  regex: (\bnamespace\s+cv\b|\busing\s+namespace\s+cv\b|\bcv\s*::)
+transform:
+  STEP1:
+    replace:
+      source: $MACRO
+      replace: \bnamespace\s+cv\b
+      by: namespace hcv
+  STEP2:
+    replace:
+      source: $STEP1
+      replace: \busing\s+namespace\s+cv\b
+      by: using namespace hcv
+  STEP3:
+    replace:
+      source: $STEP2
+      replace: \bcv(\s*::)
+      by: hcv$1
+fix: $STEP3
+EOF
+
+ast-grep scan -c sgconfig.yml --no-ignore vcs -U
+
+# 1. Sweep any remaining namespace cv, using namespace cv, aliases, or cv:: in C++/CUDA/Obj-C++
+rg -u -l '(\bnamespace\s+cv\b|\bcv\s*::|\busing\s+namespace\s+cv\b|\bnamespace\s+\w+\s*=\s*(::)?cv\b)' \
+  -g '*.{h,hpp,hxx,inl,cpp,cc,cxx,cu,cuh,mm}' | \
+  xargs -r perl -i -pe '
+    s/\bnamespace\s+cv\b/namespace hcv/g;
+    s/\busing\s+namespace\s+cv\b/using namespace hcv/g;
+    s/(\bnamespace\s+\w+\s*=\s*(?:::)?)\bcv\b/${1}hcv/g;
+    s/\bcv(\s*::)/hcv$1/g;
+  '
+
+# 2. Patch CMake scripts & header/source templates (.cmake, CMakeLists.txt, .in)
+rg -u -l '(\bnamespace\s+cv\b|\bcv\s*::|\busing\s+namespace\s+cv\b)' \
+  -g 'CMakeLists.txt' -g '*.cmake' -g '*.in' | \
+  xargs -r perl -i -pe '
+    s/\bnamespace\s+cv\b/namespace hcv/g;
+    s/\busing\s+namespace\s+cv\b/using namespace hcv/g;
+    s/\bcv(\s*::)/hcv$1/g;
+  '
 
 cmake="CMakeLists.txt"
 perl -pi -e 's/(^OCV_OPTION\(WITH_.*)ON$/\1OFF/g' $cmake
