@@ -36,6 +36,10 @@ if(POLICY CMP0218)
   cmake_policy(SET CMP0218 NEW)  # Suppress warning for CMAKE_WARN_DEPRECATED in CMake 4.4.0+
 endif()
 
+if(POLICY CMP0074)
+  cmake_policy(SET CMP0074 NEW)
+endif()
+
 #
 # Configure OpenCV CMake hooks
 #
